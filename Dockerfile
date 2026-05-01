@@ -1,0 +1,79 @@
+FROM php:8.4-apache
+
+# Install system packages and PHP extensions
+RUN apt-get update && apt-get install -y \
+    git \
+    unzip \
+    curl \
+    libpq-dev \
+    libzip-dev \
+    libonig-dev \
+    libxml2-dev \
+    libpng-dev \
+    zip \
+    nodejs \
+    npm \
+    && docker-php-ext-install pdo pdo_mysql pdo_pgsql zip mbstring xml \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
+# Enable Apache rewrite
+RUN a2enmod rewrite
+
+# Make Apache use port 10000
+ENV PORT=10000
+
+RUN sed -i 's/Listen 80/Listen ${PORT}/g' /etc/apache2/ports.conf && \
+    sed -i 's/<VirtualHost \*:80>/<VirtualHost *:${PORT}>/g' /etc/apache2/sites-available/000-default.conf
+
+# Set Laravel public as document root
+RUN sed -i 's|/var/www/html|/var/www/html/public|g' /etc/apache2/sites-available/000-default.conf && \
+    sed -i 's|/var/www/html|/var/www/html/public|g' /etc/apache2/apache2.conf
+
+# Allow .htaccess for Laravel
+RUN printf '<Directory /var/www/html/public>\n\
+AllowOverride All\n\
+Require all granted\n\
+</Directory>\n' > /etc/apache2/conf-available/laravel.conf && \
+    a2enconf laravel
+
+# Install Composer
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
+
+# Set working directory
+WORKDIR /var/www/html
+
+# Copy Laravel app
+COPY . .
+
+# Install PHP dependencies
+RUN composer install --no-dev --optimize-autoloader --no-interaction
+
+# Install frontend dependencies
+RUN npm install && npm run build
+
+# Clear caches
+RUN php artisan config:clear && \
+    php artisan route:clear && \
+    php artisan view:clear
+
+# Create storage symlink
+RUN php artisan storage:link || true
+
+# Fix permissions
+RUN mkdir -p storage/framework/cache \
+    storage/framework/sessions \
+    storage/framework/views \
+    bootstrap/cache \
+    public/uploads && \
+    chown -R www-data:www-data storage bootstrap/cache public/uploads && \
+    chmod -R 775 storage bootstrap/cache public/uploads
+
+# Optional migrations
+RUN php artisan migrate --force || true
+
+# Expose Render port
+EXPOSE 10000
+
+# Start Apache
+CMD php artisan serve --host=0.0.0.0 --port=${PORT}
